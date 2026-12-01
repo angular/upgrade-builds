@@ -1,11 +1,11 @@
 /**
- * @license Angular v22.4.0-next.0+sha-8be1b69
+ * @license Angular v22.4.0-next.0+sha-0e7ecf2
  * (c) 2010-2026 Google LLC. https://angular.dev/
  * License: MIT
  */
 
 import * as i0 from '@angular/core';
-import { NgModule, Injector } from '@angular/core';
+import { Injector, NgModule } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { module_, UPGRADE_APP_TYPE_KEY, INJECTOR_KEY, injector as injector$1, $INJECTOR } from './_constants-chunk.mjs';
 
@@ -20,23 +20,23 @@ class AngularTestingModule {
   }
   static ɵfac = i0.ɵɵngDeclareFactory({
     minVersion: "12.0.0",
-    version: "22.4.0-next.0+sha-8be1b69",
+    version: "22.4.0-next.0+sha-0e7ecf2",
     ngImport: i0,
     type: AngularTestingModule,
     deps: [{
-      token: i0.Injector
+      token: Injector
     }],
     target: i0.ɵɵFactoryTarget.NgModule
   });
   static ɵmod = i0.ɵɵngDeclareNgModule({
     minVersion: "14.0.0",
-    version: "22.4.0-next.0+sha-8be1b69",
+    version: "22.4.0-next.0+sha-0e7ecf2",
     ngImport: i0,
     type: AngularTestingModule
   });
   static ɵinj = i0.ɵɵngDeclareInjector({
     minVersion: "12.0.0",
-    version: "22.4.0-next.0+sha-8be1b69",
+    version: "22.4.0-next.0+sha-0e7ecf2",
     ngImport: i0,
     type: AngularTestingModule,
     providers: [{
@@ -47,7 +47,7 @@ class AngularTestingModule {
 }
 i0.ɵɵngDeclareClassMetadata({
   minVersion: "12.0.0",
-  version: "22.4.0-next.0+sha-8be1b69",
+  version: "22.4.0-next.0+sha-0e7ecf2",
   ngImport: i0,
   type: AngularTestingModule,
   decorators: [{
@@ -60,7 +60,7 @@ i0.ɵɵngDeclareClassMetadata({
     }]
   }],
   ctorParameters: () => [{
-    type: i0.Injector
+    type: Injector
   }]
 });
 function createAngularTestingModule(angularJSModules, strictDi) {
