@@ -1,5 +1,5 @@
 /**
- * @license Angular v21.2.26+sha-3f678c7
+ * @license Angular v21.2.26+sha-846174e
  * (c) 2010-2026 Google LLC. https://angular.dev/
  * License: MIT
  */
@@ -449,61 +449,116 @@ function downgradeComponent(info) {
     const wrapCallback = !isNgUpgradeLite ? cb => cb : cb => () => NgZone.isInAngularZone() ? cb() : ngZone.run(cb);
     let ngZone;
     const hasMultipleDowngradedModules = isNgUpgradeLite && getDowngradedModuleCount($injector) > 1;
-    const templates = new WeakMap();
     return {
       restrict: 'E',
       terminal: true,
       require: [REQUIRE_INJECTOR, REQUIRE_NG_MODEL],
-      controller: ['$element', function (element) {
-        const fragment = document.createDocumentFragment();
-        element[0].childNodes.forEach(node => fragment.appendChild(node.cloneNode(true)));
-        templates.set(element[0], Array.from(fragment.childNodes));
-      }],
-      link: (scope, element, attrs, required) => {
-        const template = templates.get(element[0]) ?? [];
-        templates.delete(element[0]);
-        const ngModel = required[1];
-        const parentInjector = required[0];
-        let moduleInjector = undefined;
-        let ranAsync = false;
-        if (!parentInjector || hasMultipleDowngradedModules) {
-          const downgradedModule = info.downgradedModule || '';
-          const lazyModuleRefKey = `${LAZY_MODULE_REF}${downgradedModule}`;
-          const attemptedAction = `instantiating component '${getTypeName(info.component)}'`;
-          validateInjectionKey($injector, downgradedModule, lazyModuleRefKey, attemptedAction);
-          const lazyModuleRef = $injector.get(lazyModuleRefKey);
-          moduleInjector = lazyModuleRef.injector ?? lazyModuleRef.promise;
+      controller: function () {},
+      compile: (tElement, tAttrs) => {
+        let templateFragment = null;
+        const hostElement = tElement[0];
+        if (hostElement && !hasCoLocatedTranscludeDirective(tAttrs, $injector) && hasCompilableChildNodes(hostElement)) {
+          templateFragment = (hostElement.ownerDocument ?? document).createDocumentFragment();
+          hostElement.childNodes.forEach(node => templateFragment.appendChild(node.cloneNode(true)));
         }
-        const finalParentInjector = parentInjector || moduleInjector;
-        const finalModuleInjector = moduleInjector || parentInjector;
-        const doDowngrade = (injector, moduleInjector) => {
-          const componentFactoryResolver = moduleInjector.get(ComponentFactoryResolver);
-          const componentFactory = componentFactoryResolver.resolveComponentFactory(info.component);
-          if (!componentFactory) {
-            throw new Error(`Expecting ComponentFactory for: ${getTypeName(info.component)}`);
-          }
-          const injectorPromise = new ParentInjectorPromise(element);
-          const facade = new DowngradeComponentAdapter(element, attrs, scope, ngModel, injector, $compile, $parse, componentFactory, wrapCallback, unsafelyOverwriteSignalInputs);
-          const projectableNodes = facade.compileContents(template);
-          const componentRef = facade.createComponentAndSetup(projectableNodes, isNgUpgradeLite, info.propagateDigest);
-          injectorPromise.resolve(componentRef.injector);
-          if (ranAsync) {
-            scope.$evalAsync(() => {});
+        return {
+          post: (scope, element, attrs, required) => {
+            const template = templateFragment ? Array.from(templateFragment.cloneNode(true).childNodes) : [];
+            const ngModel = required[1];
+            const parentInjector = required[0];
+            let moduleInjector = undefined;
+            let ranAsync = false;
+            if (!parentInjector || hasMultipleDowngradedModules) {
+              const downgradedModule = info.downgradedModule || '';
+              const lazyModuleRefKey = `${LAZY_MODULE_REF}${downgradedModule}`;
+              const attemptedAction = `instantiating component '${getTypeName(info.component)}'`;
+              validateInjectionKey($injector, downgradedModule, lazyModuleRefKey, attemptedAction);
+              const lazyModuleRef = $injector.get(lazyModuleRefKey);
+              moduleInjector = lazyModuleRef.injector ?? lazyModuleRef.promise;
+            }
+            const finalParentInjector = parentInjector || moduleInjector;
+            const finalModuleInjector = moduleInjector || parentInjector;
+            const doDowngrade = (injector, moduleInjector) => {
+              const componentFactoryResolver = moduleInjector.get(ComponentFactoryResolver);
+              const componentFactory = componentFactoryResolver.resolveComponentFactory(info.component);
+              if (!componentFactory) {
+                throw new Error(`Expecting ComponentFactory for: ${getTypeName(info.component)}`);
+              }
+              const injectorPromise = new ParentInjectorPromise(element);
+              const facade = new DowngradeComponentAdapter(element, attrs, scope, ngModel, injector, $compile, $parse, componentFactory, wrapCallback, unsafelyOverwriteSignalInputs);
+              const projectableNodes = facade.compileContents(template);
+              const componentRef = facade.createComponentAndSetup(projectableNodes, isNgUpgradeLite, info.propagateDigest);
+              injectorPromise.resolve(componentRef.injector);
+              if (ranAsync) {
+                scope.$evalAsync(() => {});
+              }
+            };
+            const downgradeFn = !isNgUpgradeLite ? doDowngrade : (pInjector, mInjector) => {
+              if (!ngZone) {
+                ngZone = pInjector.get(NgZone);
+              }
+              wrapCallback(() => doDowngrade(pInjector, mInjector))();
+            };
+            SyncPromise.all([finalParentInjector, finalModuleInjector]).then(([pInjector, mInjector]) => downgradeFn(pInjector, mInjector));
+            ranAsync = true;
           }
         };
-        const downgradeFn = !isNgUpgradeLite ? doDowngrade : (pInjector, mInjector) => {
-          if (!ngZone) {
-            ngZone = pInjector.get(NgZone);
-          }
-          wrapCallback(() => doDowngrade(pInjector, mInjector))();
-        };
-        SyncPromise.all([finalParentInjector, finalModuleInjector]).then(([pInjector, mInjector]) => downgradeFn(pInjector, mInjector));
-        ranAsync = true;
       }
     };
   };
   directiveFactory['$inject'] = [$COMPILE, $INJECTOR, $PARSE];
   return directiveFactory;
+}
+const COMMENT_DIRECTIVE_REGEXP = /^\s*directive:\s*[\w-]+\s/;
+function hasCoLocatedTranscludeDirective(tAttrs, $injector) {
+  if (!tAttrs) {
+    return false;
+  }
+  if (Object.hasOwn(tAttrs, 'ngTransclude')) {
+    return true;
+  }
+  const attrMap = tAttrs['$attr'];
+  for (const attrName of Object.keys(tAttrs)) {
+    if (attrName.charCodeAt(0) === 36) {
+      continue;
+    }
+    const directiveKey = `${attrName}Directive`;
+    if (!$injector.has(directiveKey)) {
+      continue;
+    }
+    const directives = $injector.get(directiveKey);
+    if (!Array.isArray(directives)) {
+      continue;
+    }
+    const isAttr = Boolean(attrMap && Object.hasOwn(attrMap, attrName));
+    if (directives.some(d => {
+      if (!d.transclude || d.transclude === 'element' || (d.priority ?? 0) !== 0) {
+        return false;
+      }
+      const restrict = d.restrict ?? 'EA';
+      return isAttr ? restrict.includes('A') : restrict.includes('C');
+    })) {
+      return true;
+    }
+  }
+  return false;
+}
+function hasCompilableChildNodes(node) {
+  for (let i = 0; i < node.childNodes.length; i++) {
+    const child = node.childNodes[i];
+    if (child.nodeType === Node.TEXT_NODE) {
+      if (child.nodeValue?.trim()) {
+        return true;
+      }
+    } else if (child.nodeType === Node.COMMENT_NODE) {
+      if (child.nodeValue && COMMENT_DIRECTIVE_REGEXP.test(child.nodeValue)) {
+        return true;
+      }
+    } else {
+      return true;
+    }
+  }
+  return false;
 }
 class ParentInjectorPromise extends SyncPromise {
   element;
@@ -1021,7 +1076,7 @@ class UpgradeComponent {
   }
   static ɵfac = i0.ɵɵngDeclareFactory({
     minVersion: "12.0.0",
-    version: "21.2.26+sha-3f678c7",
+    version: "21.2.26+sha-846174e",
     ngImport: i0,
     type: UpgradeComponent,
     deps: "invalid",
@@ -1029,7 +1084,7 @@ class UpgradeComponent {
   });
   static ɵdir = i0.ɵɵngDeclareDirective({
     minVersion: "14.0.0",
-    version: "21.2.26+sha-3f678c7",
+    version: "21.2.26+sha-846174e",
     type: UpgradeComponent,
     isStandalone: true,
     usesOnChanges: true,
@@ -1038,7 +1093,7 @@ class UpgradeComponent {
 }
 i0.ɵɵngDeclareClassMetadata({
   minVersion: "12.0.0",
-  version: "21.2.26+sha-3f678c7",
+  version: "21.2.26+sha-846174e",
   ngImport: i0,
   type: UpgradeComponent,
   decorators: [{
@@ -1152,7 +1207,7 @@ class UpgradeModule {
   }
   static ɵfac = i0.ɵɵngDeclareFactory({
     minVersion: "12.0.0",
-    version: "21.2.26+sha-3f678c7",
+    version: "21.2.26+sha-846174e",
     ngImport: i0,
     type: UpgradeModule,
     deps: [{
@@ -1166,13 +1221,13 @@ class UpgradeModule {
   });
   static ɵmod = i0.ɵɵngDeclareNgModule({
     minVersion: "14.0.0",
-    version: "21.2.26+sha-3f678c7",
+    version: "21.2.26+sha-846174e",
     ngImport: i0,
     type: UpgradeModule
   });
   static ɵinj = i0.ɵɵngDeclareInjector({
     minVersion: "12.0.0",
-    version: "21.2.26+sha-3f678c7",
+    version: "21.2.26+sha-846174e",
     ngImport: i0,
     type: UpgradeModule,
     providers: [angular1Providers, _internalProvideZoneChangeDetection({})]
@@ -1180,7 +1235,7 @@ class UpgradeModule {
 }
 i0.ɵɵngDeclareClassMetadata({
   minVersion: "12.0.0",
-  version: "21.2.26+sha-3f678c7",
+  version: "21.2.26+sha-846174e",
   ngImport: i0,
   type: UpgradeModule,
   decorators: [{
