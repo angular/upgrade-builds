@@ -1,5 +1,5 @@
 /**
- * @license Angular v20.3.35+sha-2ad0a53
+ * @license Angular v20.3.35+sha-1611338
  * (c) 2010-2025 Google LLC. https://angular.dev/
  * License: MIT
  */
@@ -15,7 +15,7 @@ import { element, $ROOT_ELEMENT, $ROOT_SCOPE, DOWNGRADED_MODULE_COUNT_KEY, UPGRA
 /**
  * @publicApi
  */
-const VERSION = /* @__PURE__ */ new Version('20.3.35+sha-2ad0a53');
+const VERSION = /* @__PURE__ */ new Version('20.3.35+sha-1611338');
 
 /**
  * A `PropertyBinding` represents a mapping between a property name
@@ -619,8 +619,6 @@ function downgradeComponent(info) {
         let ngZone;
         // When downgrading multiple modules, special handling is needed wrt injectors.
         const hasMultipleDowngradedModules = isNgUpgradeLite && getDowngradedModuleCount($injector) > 1;
-        // A copy of the contents of each element, taken before anything on the element is linked.
-        const templates = new WeakMap();
         return {
             restrict: 'E',
             terminal: true,
@@ -629,112 +627,185 @@ function downgradeComponent(info) {
             // configuration properties can be made available. See:
             // See G3: javascript/angular2/angular1_router_lib.js
             // https://github.com/angular/angular.js/blob/47bf11ee94664367a26ed8c91b9b586d3dd420f5/src/ng/compile.js#L1670-L1691.
-            controller: [
-                '$element',
-                function (element) {
-                    // Controllers are instantiated before anything on the element is linked, so the contents
-                    // are still the template. A fragment keeps the copies as siblings, as multi-element
-                    // directives (e.g. `ng-repeat-start`) need.
-                    const fragment = document.createDocumentFragment();
-                    element[0].childNodes.forEach((node) => fragment.appendChild(node.cloneNode(true)));
-                    templates.set(element[0], Array.from(fragment.childNodes));
-                },
-            ],
-            link: (scope, element, attrs, required) => {
-                const template = templates.get(element[0]) ?? [];
-                templates.delete(element[0]);
-                // We might have to compile the contents asynchronously, because this might have been
-                // triggered by `UpgradeNg1ComponentAdapterBuilder`, before the Angular templates have
-                // been compiled.
-                const ngModel = required[1];
-                const parentInjector = required[0];
-                let moduleInjector = undefined;
-                let ranAsync = false;
-                if (!parentInjector || hasMultipleDowngradedModules) {
-                    const downgradedModule = info.downgradedModule || '';
-                    const lazyModuleRefKey = `${LAZY_MODULE_REF}${downgradedModule}`;
-                    const attemptedAction = `instantiating component '${getTypeName(info.component)}'`;
-                    validateInjectionKey($injector, downgradedModule, lazyModuleRefKey, attemptedAction);
-                    const lazyModuleRef = $injector.get(lazyModuleRefKey);
-                    moduleInjector = lazyModuleRef.injector ?? lazyModuleRef.promise;
+            controller: function () { },
+            compile: (tElement, tAttrs) => {
+                // Capture a copy of the static template contents during compilation, before any
+                // controllers (e.g. higher-priority directives, `ng-controller`, or same-priority
+                // directives sorted before this one) or ancestor pre-link hooks can run and write
+                // dynamic content into the host element. A DocumentFragment keeps the copies as siblings,
+                // as multi-element directives (e.g. `ng-repeat-start`) need.
+                // Skip capturing when a co-located transclusion directive (such as `ng-transclude` or a
+                // priority-0 directive with `transclude: true` / multi-slot transclusion) is present on
+                // the same element: it owns the host's template children (emptying `tElement` in
+                // `applyDirectivesToNode` / `compile`, which may run after this directive if its name
+                // sorts after ours) and inserts already-compiled nodes during linking.
+                let templateFragment = null;
+                const hostElement = tElement[0];
+                if (hostElement &&
+                    !hasCoLocatedTranscludeDirective(tAttrs, $injector) &&
+                    hasCompilableChildNodes(hostElement)) {
+                    templateFragment = (hostElement.ownerDocument ?? document).createDocumentFragment();
+                    hostElement.childNodes.forEach((node) => templateFragment.appendChild(node.cloneNode(true)));
                 }
-                // Notes:
-                //
-                // There are two injectors: `finalModuleInjector` and `finalParentInjector` (they might be
-                // the same instance, but that is irrelevant):
-                // - `finalModuleInjector` is used to retrieve `ComponentFactoryResolver`, thus it must be
-                //   on the same tree as the `NgModule` that declares this downgraded component.
-                // - `finalParentInjector` is used for all other injection purposes.
-                //   (Note that Angular knows to only traverse the component-tree part of that injector,
-                //   when looking for an injectable and then switch to the module injector.)
-                //
-                // There are basically three cases:
-                // - If there is no parent component (thus no `parentInjector`), we bootstrap the downgraded
-                //   `NgModule` and use its injector as both `finalModuleInjector` and
-                //   `finalParentInjector`.
-                // - If there is a parent component (and thus a `parentInjector`) and we are sure that it
-                //   belongs to the same `NgModule` as this downgraded component (e.g. because there is only
-                //   one downgraded module, we use that `parentInjector` as both `finalModuleInjector` and
-                //   `finalParentInjector`.
-                // - If there is a parent component, but it may belong to a different `NgModule`, then we
-                //   use the `parentInjector` as `finalParentInjector` and this downgraded component's
-                //   declaring `NgModule`'s injector as `finalModuleInjector`.
-                //   Note 1: If the `NgModule` is already bootstrapped, we just get its injector (we don't
-                //           bootstrap again).
-                //   Note 2: It is possible that (while there are multiple downgraded modules) this
-                //           downgraded component and its parent component both belong to the same NgModule.
-                //           In that case, we could have used the `parentInjector` as both
-                //           `finalModuleInjector` and `finalParentInjector`, but (for simplicity) we are
-                //           treating this case as if they belong to different `NgModule`s. That doesn't
-                //           really affect anything, since `parentInjector` has `moduleInjector` as ancestor
-                //           and trying to resolve `ComponentFactoryResolver` from either one will return
-                //           the same instance.
-                // If there is a parent component, use its injector as parent injector.
-                // If this is a "top-level" Angular component, use the module injector.
-                const finalParentInjector = parentInjector || moduleInjector;
-                // If this is a "top-level" Angular component or the parent component may belong to a
-                // different `NgModule`, use the module injector for module-specific dependencies.
-                // If there is a parent component that belongs to the same `NgModule`, use its injector.
-                const finalModuleInjector = moduleInjector || parentInjector;
-                const doDowngrade = (injector, moduleInjector) => {
-                    // Retrieve `ComponentFactoryResolver` from the injector tied to the `NgModule` this
-                    // component belongs to.
-                    const componentFactoryResolver = moduleInjector.get(ComponentFactoryResolver);
-                    const componentFactory = componentFactoryResolver.resolveComponentFactory(info.component);
-                    if (!componentFactory) {
-                        throw new Error(`Expecting ComponentFactory for: ${getTypeName(info.component)}`);
-                    }
-                    const injectorPromise = new ParentInjectorPromise(element);
-                    const facade = new DowngradeComponentAdapter(element, attrs, scope, ngModel, injector, $compile, $parse, componentFactory, wrapCallback, unsafelyOverwriteSignalInputs);
-                    const projectableNodes = facade.compileContents(template);
-                    const componentRef = facade.createComponentAndSetup(projectableNodes, isNgUpgradeLite, info.propagateDigest);
-                    injectorPromise.resolve(componentRef.injector);
-                    if (ranAsync) {
-                        // If this is run async, it is possible that it is not run inside a
-                        // digest and initial input values will not be detected.
-                        scope.$evalAsync(() => { });
-                    }
-                };
-                const downgradeFn = !isNgUpgradeLite
-                    ? doDowngrade
-                    : (pInjector, mInjector) => {
-                        if (!ngZone) {
-                            ngZone = pInjector.get(NgZone);
+                return {
+                    post: (scope, element, attrs, required) => {
+                        // Clone fresh per link invocation so repeated instances (e.g. `ng-repeat` or toggled
+                        // `ng-if`) do not mutate each other's template nodes when passed to `$compile()`.
+                        const template = templateFragment
+                            ? Array.from(templateFragment.cloneNode(true).childNodes)
+                            : [];
+                        // We might have to compile the contents asynchronously, because this might have been
+                        // triggered by `UpgradeNg1ComponentAdapterBuilder`, before the Angular templates have
+                        // been compiled.
+                        const ngModel = required[1];
+                        const parentInjector = required[0];
+                        let moduleInjector = undefined;
+                        let ranAsync = false;
+                        if (!parentInjector || hasMultipleDowngradedModules) {
+                            const downgradedModule = info.downgradedModule || '';
+                            const lazyModuleRefKey = `${LAZY_MODULE_REF}${downgradedModule}`;
+                            const attemptedAction = `instantiating component '${getTypeName(info.component)}'`;
+                            validateInjectionKey($injector, downgradedModule, lazyModuleRefKey, attemptedAction);
+                            const lazyModuleRef = $injector.get(lazyModuleRefKey);
+                            moduleInjector = lazyModuleRef.injector ?? lazyModuleRef.promise;
                         }
-                        wrapCallback(() => doDowngrade(pInjector, mInjector))();
-                    };
-                // NOTE:
-                // Not using `ParentInjectorPromise.all()` (which is inherited from `SyncPromise`), because
-                // Closure Compiler (or some related tool) complains:
-                // `TypeError: ...$src$downgrade_component_ParentInjectorPromise.all is not a function`
-                SyncPromise.all([finalParentInjector, finalModuleInjector]).then(([pInjector, mInjector]) => downgradeFn(pInjector, mInjector));
-                ranAsync = true;
+                        // Notes:
+                        //
+                        // There are two injectors: `finalModuleInjector` and `finalParentInjector` (they might be
+                        // the same instance, but that is irrelevant):
+                        // - `finalModuleInjector` is used to retrieve `ComponentFactoryResolver`, thus it must be
+                        //   on the same tree as the `NgModule` that declares this downgraded component.
+                        // - `finalParentInjector` is used for all other injection purposes.
+                        //   (Note that Angular knows to only traverse the component-tree part of that injector,
+                        //   when looking for an injectable and then switch to the module injector.)
+                        //
+                        // There are basically three cases:
+                        // - If there is no parent component (thus no `parentInjector`), we bootstrap the downgraded
+                        //   `NgModule` and use its injector as both `finalModuleInjector` and
+                        //   `finalParentInjector`.
+                        // - If there is a parent component (and thus a `parentInjector`) and we are sure that it
+                        //   belongs to the same `NgModule` as this downgraded component (e.g. because there is only
+                        //   one downgraded module, we use that `parentInjector` as both `finalModuleInjector` and
+                        //   `finalParentInjector`.
+                        // - If there is a parent component, but it may belong to a different `NgModule`, then we
+                        //   use the `parentInjector` as `finalParentInjector` and this downgraded component's
+                        //   declaring `NgModule`'s injector as `finalModuleInjector`.
+                        //   Note 1: If the `NgModule` is already bootstrapped, we just get its injector (we don't
+                        //           bootstrap again).
+                        //   Note 2: It is possible that (while there are multiple downgraded modules) this
+                        //           downgraded component and its parent component both belong to the same NgModule.
+                        //           In that case, we could have used the `parentInjector` as both
+                        //           `finalModuleInjector` and `finalParentInjector`, but (for simplicity) we are
+                        //           treating this case as if they belong to different `NgModule`s. That doesn't
+                        //           really affect anything, since `parentInjector` has `moduleInjector` as ancestor
+                        //           and trying to resolve `ComponentFactoryResolver` from either one will return
+                        //           the same instance.
+                        // If there is a parent component, use its injector as parent injector.
+                        // If this is a "top-level" Angular component, use the module injector.
+                        const finalParentInjector = parentInjector || moduleInjector;
+                        // If this is a "top-level" Angular component or the parent component may belong to a
+                        // different `NgModule`, use the module injector for module-specific dependencies.
+                        // If there is a parent component that belongs to the same `NgModule`, use its injector.
+                        const finalModuleInjector = moduleInjector || parentInjector;
+                        const doDowngrade = (injector, moduleInjector) => {
+                            // Retrieve `ComponentFactoryResolver` from the injector tied to the `NgModule` this
+                            // component belongs to.
+                            const componentFactoryResolver = moduleInjector.get(ComponentFactoryResolver);
+                            const componentFactory = componentFactoryResolver.resolveComponentFactory(info.component);
+                            if (!componentFactory) {
+                                throw new Error(`Expecting ComponentFactory for: ${getTypeName(info.component)}`);
+                            }
+                            const injectorPromise = new ParentInjectorPromise(element);
+                            const facade = new DowngradeComponentAdapter(element, attrs, scope, ngModel, injector, $compile, $parse, componentFactory, wrapCallback, unsafelyOverwriteSignalInputs);
+                            const projectableNodes = facade.compileContents(template);
+                            const componentRef = facade.createComponentAndSetup(projectableNodes, isNgUpgradeLite, info.propagateDigest);
+                            injectorPromise.resolve(componentRef.injector);
+                            if (ranAsync) {
+                                // If this is run async, it is possible that it is not run inside a
+                                // digest and initial input values will not be detected.
+                                scope.$evalAsync(() => { });
+                            }
+                        };
+                        const downgradeFn = !isNgUpgradeLite
+                            ? doDowngrade
+                            : (pInjector, mInjector) => {
+                                if (!ngZone) {
+                                    ngZone = pInjector.get(NgZone);
+                                }
+                                wrapCallback(() => doDowngrade(pInjector, mInjector))();
+                            };
+                        // NOTE:
+                        // Not using `ParentInjectorPromise.all()` (which is inherited from `SyncPromise`), because
+                        // Closure Compiler (or some related tool) complains:
+                        // `TypeError: ...$src$downgrade_component_ParentInjectorPromise.all is not a function`
+                        SyncPromise.all([finalParentInjector, finalModuleInjector]).then(([pInjector, mInjector]) => downgradeFn(pInjector, mInjector));
+                        ranAsync = true;
+                    },
+                };
             },
         };
     };
     // bracket-notation because of closure - see #14441
     directiveFactory['$inject'] = [$COMPILE, $INJECTOR, $PARSE];
     return directiveFactory;
+}
+// Matches AngularJS's `COMMENT_DIRECTIVE_REGEXP` so comment directives (`<!-- directive: ... -->`)
+// are still captured and compiled, while ordinary HTML comments in otherwise-empty hosts do not
+// cause content written by co-located directives (e.g. `ng-bind` or controllers) to be discarded.
+const COMMENT_DIRECTIVE_REGEXP = /^\s*directive:\s*[\w-]+\s/;
+function hasCoLocatedTranscludeDirective(tAttrs, $injector) {
+    if (!tAttrs) {
+        return false;
+    }
+    // `ng-transclude` does not set `transclude` on its DDO; it empties `tElement` in its own
+    // priority-0 `compile` hook and inserts already-compiled nodes during linking.
+    if (Object.hasOwn(tAttrs, 'ngTransclude')) {
+        return true;
+    }
+    const attrMap = tAttrs['$attr'];
+    for (const attrName of Object.keys(tAttrs)) {
+        if (attrName.charCodeAt(0) === 36 /* '$' */) {
+            continue;
+        }
+        const directiveKey = `${attrName}Directive`;
+        if (!$injector.has(directiveKey)) {
+            continue;
+        }
+        const directives = $injector.get(directiveKey);
+        if (!Array.isArray(directives)) {
+            continue;
+        }
+        const isAttr = Boolean(attrMap && Object.hasOwn(attrMap, attrName));
+        if (directives.some((d) => {
+            if (!d.transclude || d.transclude === 'element' || (d.priority ?? 0) !== 0) {
+                return false;
+            }
+            const restrict = d.restrict ?? 'EA';
+            return isAttr ? restrict.includes('A') : restrict.includes('C');
+        })) {
+            return true;
+        }
+    }
+    return false;
+}
+function hasCompilableChildNodes(node) {
+    for (let i = 0; i < node.childNodes.length; i++) {
+        const child = node.childNodes[i];
+        if (child.nodeType === Node.TEXT_NODE) {
+            if (child.nodeValue?.trim()) {
+                return true;
+            }
+        }
+        else if (child.nodeType === Node.COMMENT_NODE) {
+            if (child.nodeValue && COMMENT_DIRECTIVE_REGEXP.test(child.nodeValue)) {
+                return true;
+            }
+        }
+        else {
+            return true;
+        }
+    }
+    return false;
 }
 /**
  * Synchronous promise-like object to wrap parent injectors,
