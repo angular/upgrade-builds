@@ -1,5 +1,5 @@
 /**
- * @license Angular v22.4.0-next.2+sha-cd22351
+ * @license Angular v22.4.0-next.2+sha-3b1f743
  * (c) 2010-2026 Google LLC. https://angular.dev/
  * License: MIT
  */
@@ -967,6 +967,7 @@ declare class UpgradeComponent implements OnInit, OnChanges, DoCheck, OnDestroy 
     constructor(name: string, elementRef: ElementRef, injector: Injector);
     /** @docs-private */
     ngOnInit(): void;
+    private initializeController;
     /** @docs-private */
     ngOnChanges(changes: SimpleChanges): void;
     /** @docs-private */
