@@ -1,5 +1,5 @@
 /**
- * @license Angular v21.2.28+sha-cd822a9
+ * @license Angular v21.2.28+sha-a58a5e9
  * (c) 2010-2026 Google LLC. https://angular.dev/
  * License: MIT
  */
@@ -612,6 +612,7 @@ function trustedHTMLFromLegacyTemplate(html) {
 }
 
 const REQUIRE_PREFIX_RE = /^(\^\^?)?(\?)?(\^\^?)?/;
+const inertDocuments = new WeakMap();
 class UpgradeHelper {
   name;
   $injector;
@@ -691,11 +692,20 @@ class UpgradeHelper {
   prepareTransclusion() {
     const transclude = this.directive.transclude;
     const contentChildNodes = this.extractChildNodes();
+    const attachNodes = (nodes, scope, cloneAttachFn) => {
+      const getNodeType = getter(Node.prototype, 'nodeType');
+      nodes.forEach(node => {
+        if (getNodeType.call(node) === Node.ELEMENT_NODE) {
+          Element.prototype.toggleAttribute.call(node, 'ng-non-bindable', true);
+        }
+      });
+      return cloneAttachFn(nodes, scope);
+    };
     const attachChildrenFn = (scope, cloneAttachFn) => {
       scope = scope || {
         $destroy: () => undefined
       };
-      return cloneAttachFn($template, scope);
+      return attachNodes($template, scope, cloneAttachFn);
     };
     let $template = contentChildNodes;
     if (transclude) {
@@ -730,7 +740,7 @@ class UpgradeHelper {
         Object.keys(slots).filter(slotName => slots[slotName]).forEach(slotName => {
           const nodes = slots[slotName];
           slots[slotName] = (scope, cloneAttach) => {
-            return cloneAttach(nodes, scope);
+            return attachNodes(nodes, scope, cloneAttach);
           };
         });
       }
@@ -755,8 +765,23 @@ class UpgradeHelper {
     return requiredControllers;
   }
   compileHtml(html) {
-    this.element.innerHTML = html;
-    return this.$compile(this.element.childNodes);
+    const getParent = getter(Node.prototype, 'parentElement');
+    const ownerDocument = getter(Node.prototype, 'ownerDocument').call(this.element);
+    let inertDocument = inertDocuments.get(ownerDocument);
+    if (!inertDocument) {
+      const implementation = getter(Document.prototype, 'implementation').call(ownerDocument);
+      inertDocument = implementation.createHTMLDocument('');
+      inertDocuments.set(ownerDocument, inertDocument);
+    }
+    const host = inertDocument.importNode(this.element, false);
+    let top = host;
+    for (let ancestor = getParent.call(this.element); ancestor; ancestor = getParent.call(ancestor)) {
+      const copy = inertDocument.importNode(ancestor, false);
+      copy.appendChild(top);
+      top = copy;
+    }
+    host.innerHTML = html;
+    return this.$compile(getter(Node.prototype, 'childNodes').call(host));
   }
   extractChildNodes() {
     const childNodes = [];
@@ -807,6 +832,9 @@ class UpgradeHelper {
       throw new Error(`Unrecognized 'require' syntax on upgraded directive '${this.name}': ${require}`);
     }
   }
+}
+function getter(prototype, name) {
+  return Object.getOwnPropertyDescriptor(prototype, name).get;
 }
 function getOrCall(property, ...args) {
   return isFunction(property) ? property(...args) : property;
@@ -950,6 +978,31 @@ class UpgradeComponent {
   ngOnInit() {
     const attachChildNodes = this.helper.prepareTransclusion();
     const linkFn = this.helper.compileTemplate();
+    const link = this.directive.link;
+    const preLink = typeof link == 'object' && link.pre;
+    const postLink = typeof link == 'object' ? link.post : link;
+    const attrs = NOT_SUPPORTED;
+    const transcludeFn = NOT_SUPPORTED;
+    let requiredControllers;
+    linkFn(this.$componentScope, clone => {
+      for (let i = 0; i < clone.length; i++) {
+        Node.prototype.appendChild.call(this.helper.element, clone[i]);
+      }
+      requiredControllers = this.initializeController();
+      if (preLink) {
+        preLink(this.$componentScope, this.$element, attrs, requiredControllers, transcludeFn);
+      }
+    }, {
+      parentBoundTranscludeFn: attachChildNodes
+    });
+    if (postLink) {
+      postLink(this.$componentScope, this.$element, attrs, requiredControllers, transcludeFn);
+    }
+    if (this.controllerInstance && isFunction(this.controllerInstance.$postLink)) {
+      this.controllerInstance.$postLink();
+    }
+  }
+  initializeController() {
     const controllerType = this.directive.controller;
     const bindToController = this.directive.bindToController;
     let controllerInstance = controllerType ? this.helper.buildController(controllerType, this.$componentScope) : undefined;
@@ -977,23 +1030,7 @@ class UpgradeComponent {
       this.unregisterDoCheckWatcher = this.$componentScope.$parent.$watch(callDoCheck);
       callDoCheck();
     }
-    const link = this.directive.link;
-    const preLink = typeof link == 'object' && link.pre;
-    const postLink = typeof link == 'object' ? link.post : link;
-    const attrs = NOT_SUPPORTED;
-    const transcludeFn = NOT_SUPPORTED;
-    if (preLink) {
-      preLink(this.$componentScope, this.$element, attrs, requiredControllers, transcludeFn);
-    }
-    linkFn(this.$componentScope, null, {
-      parentBoundTranscludeFn: attachChildNodes
-    });
-    if (postLink) {
-      postLink(this.$componentScope, this.$element, attrs, requiredControllers, transcludeFn);
-    }
-    if (this.controllerInstance && isFunction(this.controllerInstance.$postLink)) {
-      this.controllerInstance.$postLink();
-    }
+    return requiredControllers;
   }
   ngOnChanges(changes) {
     if (!this.bindingDestination) {
@@ -1076,7 +1113,7 @@ class UpgradeComponent {
   }
   static ɵfac = i0.ɵɵngDeclareFactory({
     minVersion: "12.0.0",
-    version: "21.2.28+sha-cd822a9",
+    version: "21.2.28+sha-a58a5e9",
     ngImport: i0,
     type: UpgradeComponent,
     deps: "invalid",
@@ -1084,7 +1121,7 @@ class UpgradeComponent {
   });
   static ɵdir = i0.ɵɵngDeclareDirective({
     minVersion: "14.0.0",
-    version: "21.2.28+sha-cd822a9",
+    version: "21.2.28+sha-a58a5e9",
     type: UpgradeComponent,
     isStandalone: true,
     usesOnChanges: true,
@@ -1093,7 +1130,7 @@ class UpgradeComponent {
 }
 i0.ɵɵngDeclareClassMetadata({
   minVersion: "12.0.0",
-  version: "21.2.28+sha-cd822a9",
+  version: "21.2.28+sha-a58a5e9",
   ngImport: i0,
   type: UpgradeComponent,
   decorators: [{
@@ -1207,7 +1244,7 @@ class UpgradeModule {
   }
   static ɵfac = i0.ɵɵngDeclareFactory({
     minVersion: "12.0.0",
-    version: "21.2.28+sha-cd822a9",
+    version: "21.2.28+sha-a58a5e9",
     ngImport: i0,
     type: UpgradeModule,
     deps: [{
@@ -1221,13 +1258,13 @@ class UpgradeModule {
   });
   static ɵmod = i0.ɵɵngDeclareNgModule({
     minVersion: "14.0.0",
-    version: "21.2.28+sha-cd822a9",
+    version: "21.2.28+sha-a58a5e9",
     ngImport: i0,
     type: UpgradeModule
   });
   static ɵinj = i0.ɵɵngDeclareInjector({
     minVersion: "12.0.0",
-    version: "21.2.28+sha-cd822a9",
+    version: "21.2.28+sha-a58a5e9",
     ngImport: i0,
     type: UpgradeModule,
     providers: [angular1Providers, _internalProvideZoneChangeDetection({})]
@@ -1235,7 +1272,7 @@ class UpgradeModule {
 }
 i0.ɵɵngDeclareClassMetadata({
   minVersion: "12.0.0",
-  version: "21.2.28+sha-cd822a9",
+  version: "21.2.28+sha-a58a5e9",
   ngImport: i0,
   type: UpgradeModule,
   decorators: [{
