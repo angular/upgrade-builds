@@ -1,12 +1,12 @@
 /**
- * @license Angular v22.3.4+sha-c81d33d
+ * @license Angular v22.3.4+sha-ec84667
  * (c) 2010-2026 Google LLC. https://angular.dev/
  * License: MIT
  */
 
 import { Version } from '@angular/core';
 
-const VERSION = /* @__PURE__ */new Version('22.3.4+sha-c81d33d');
+const VERSION = /* @__PURE__ */new Version('22.3.4+sha-ec84667');
 
 export { VERSION };
 //# sourceMappingURL=upgrade.mjs.map
